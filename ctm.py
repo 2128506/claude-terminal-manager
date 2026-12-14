@@ -38,7 +38,8 @@ from gi.repository import GLib  # noqa: E402
 GLib.set_prgname("ctm")
 from gi.repository import Gdk, Gio, Gtk, Pango, Vte  # noqa: E402
 
-APP_ID = "io.github.ctm.ClaudeTerminalManager"
+# Reverse DNS of the GitHub repo owner; a part may not start with a digit, hence "_".
+APP_ID = "io.github._2128506.ClaudeTerminalManager"
 APP_NAME = "Claude Terminal Manager"
 APP_SHORT = "ctm"
 

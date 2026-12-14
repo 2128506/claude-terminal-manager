@@ -4,7 +4,9 @@
 #   ./install.sh --uninstall   remove ctm and its Claude Code hooks
 set -e
 
-APP_ID=io.github.ctm.ClaudeTerminalManager
+APP_ID=io.github._2128506.ClaudeTerminalManager
+# Earlier app ids, whose menu entries, autostart entries and icons are removed.
+OLD_APP_IDS="io.github.ctm.ClaudeTerminalManager"
 SRC=$(cd "$(dirname "$0")" && pwd)
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 DEST="$DATA/ctm"
@@ -20,6 +22,9 @@ if [ "$1" = "--uninstall" ]; then
         fi
     fi
     rm -f "$BIN/ctm" "$APPS/$APP_ID.desktop" "$AUTOSTART"
+    for old in $OLD_APP_IDS; do
+        rm -f "$APPS/$old.desktop" "$(dirname "$AUTOSTART")/$old.desktop"
+    done
     rm -rf "$DEST"
     echo "ctm removed. Your layout is kept in ${XDG_STATE_HOME:-$HOME/.local/state}/ctm (delete it if you like)."
     exit 0
@@ -40,6 +45,14 @@ ln -sf "$DEST/ctm.py" "$BIN/ctm"
 /usr/bin/python3 "$DEST/ctm.py" --desktop-entry > "$APPS/$APP_ID.desktop"
 sed -i "s|^Exec=.*|Exec=/usr/bin/python3 $DEST/ctm.py|" "$APPS/$APP_ID.desktop"
 # Keep an existing autostart entry pointing at the installed copy.
+# Replace entries under earlier app ids; an old autostart entry becomes a new one.
+for old in $OLD_APP_IDS; do
+    rm -f "$APPS/$old.desktop" "$DEST/icons/$old.svg"
+    if [ -f "$(dirname "$AUTOSTART")/$old.desktop" ]; then
+        rm -f "$(dirname "$AUTOSTART")/$old.desktop"
+        touch "$AUTOSTART"
+    fi
+done
 [ -f "$AUTOSTART" ] && cp "$APPS/$APP_ID.desktop" "$AUTOSTART"
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$APPS" || true
 

@@ -1,5 +1,7 @@
 # ctm — Claude Terminal Manager
 
+> ctm is an independent project. It is not affiliated with, endorsed by or sponsored by Anthropic. Claude and Claude Code are trademarks of Anthropic, PBC.
+
 A small terminal manager for Claude Code on Linux (GTK3 + VTE, Python):
 
 - **Workspaces and sessions** in a sidebar tree, one terminal per session. Workspaces show their folder below the name, sessions the model and effort level.
