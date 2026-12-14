@@ -378,6 +378,15 @@ class Workspace:
         self.cwd = cwd
         self.expanded = expanded
         self.sessions = []
+        # The workspace's own shell, shown when its row is selected; started on first show.
+        self.terminal = None
+        self.scroller = None
+        self.alive = False
+
+    @property
+    def page(self):
+        """Name of its terminal in the window's stack (session pages use the bare id)."""
+        return "ws:" + self.id
 
     def to_json(self):
         return {"id": self.id, "name": self.name, "cwd": self.cwd, "expanded": self.expanded,
@@ -603,6 +612,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sessions = {}
         self.current_id = None
         self.selected_ws_id = None
+        self.shown_ws_id = None  # workspace whose own terminal is showing, instead of a session
+        self._restore_ws_id = None
         self.prev_quit_ts = 0.0
         self._rebuilding = False
         self._spin_source = None
@@ -819,7 +830,10 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self.workspaces:
             self.workspaces.append(Workspace(uuid.uuid4().hex, "Default", os.path.expanduser("~")))
         self.prev_quit_ts = float(layout.get("quit_ts") or 0)
-        self.current_id = layout.get("current") if layout.get("current") in self.sessions else None
+        current = layout.get("current")
+        self.current_id = current if current in self.sessions else None
+        if not self.current_id and self.workspace_by_id(current):
+            self._restore_ws_id = current
 
         win = layout.get("window", {})
         width, height = int(win.get("width", 1200)), int(win.get("height", 800))
@@ -843,7 +857,7 @@ class MainWindow(Gtk.ApplicationWindow):
         layout = {
             "version": 1,
             "workspaces": [w.to_json() for w in self.workspaces],
-            "current": self.current_id,
+            "current": self.current_id or self.shown_ws_id,
             "window": {"width": self._saved_geometry[0], "height": self._saved_geometry[1],
                        "maximized": self._maximized},
             "sidebar": self._sidebar_state[0],
@@ -956,6 +970,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.spawn(s, "auto")
         if self.current_id:
             self.show_session(self.sessions[self.current_id], focus=True)
+        elif self._restore_ws_id:
+            self.show_workspace(self.workspace_by_id(self._restore_ws_id), focus=True)
         self.update_title()
         self.update_status()
 
@@ -1081,6 +1097,65 @@ class MainWindow(Gtk.ApplicationWindow):
     def restart_current(self, mode):
         self.restart(self.current_session(), mode)
 
+    def spawn_workspace_terminal(self, ws):
+        """A plain shell in the workspace's folder, outside ctm's session tracking."""
+        self.destroy_workspace_terminal(ws)
+        term = Vte.Terminal()
+        self.configure_terminal(term)
+        term.connect("child-exited", self.on_workspace_child_exited, ws)
+        term.connect("button-press-event", self.on_terminal_button_press)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add(term)
+        scroller.show_all()
+        self.stack.add_named(scroller, ws.page)
+        ws.terminal, ws.scroller = term, scroller
+
+        cwd = ws.cwd
+        if not os.path.isdir(cwd):
+            cwd = os.path.expanduser("~")
+            term.feed(f"\x1b[33m[ctm] Folder {ws.cwd} not found, using {cwd}]\x1b[0m\r\n".encode())
+        user_shell = os.environ.get("SHELL") or "/bin/bash"
+        ws.alive = True
+        # Empty CTM_PANE keeps the hook inert if ctm itself was started from a session.
+        env = ["CTM_PANE=", "CTM_SESSION_NAME="]
+        term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, [user_shell], env, GLib.SpawnFlags.DEFAULT,
+                         None, None, -1, None, self.on_workspace_spawned, ws)
+
+    def on_workspace_spawned(self, term, pid, error, ws):
+        if error is not None or pid == -1:
+            ws.alive = False
+            msg = error.message if error is not None else "unknown error"
+            term.feed(f"\x1b[31m[ctm] Could not start: {msg}\x1b[0m\r\n".encode())
+
+    def on_workspace_child_exited(self, term, _status, ws):
+        if ws.terminal is not term:
+            return
+        ws.alive = False
+        term.feed(b"\r\n\x1b[2m[ctm] Shell exited. Press Enter to start a new one.\x1b[0m\r\n")
+        if ws.id == self.shown_ws_id:
+            self.update_status()
+
+    def destroy_workspace_terminal(self, ws):
+        if ws.scroller:
+            self.stack.remove(ws.scroller)
+            ws.scroller.destroy()
+        ws.terminal = ws.scroller = None
+        ws.alive = False
+
+    def all_terminals(self):
+        for item in list(self.sessions.values()) + self.workspaces:
+            if item.terminal:
+                yield item.terminal
+
+    def visible_terminal(self):
+        """The terminal on show: the current session's, or a workspace's own."""
+        if self.shown_ws_id:
+            ws = self.workspace_by_id(self.shown_ws_id)
+            return ws.terminal if ws else None
+        cur = self.current_session()
+        return cur.terminal if cur else None
+
     # ---- Terminal configuration -----------------------------------------
 
     def _watch_gnome_terminal(self):
@@ -1159,9 +1234,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def apply_colors_everywhere(self):
         colors = self.terminal_colors()
-        for session in self.sessions.values():
-            if session.terminal:
-                self.apply_colors(session.terminal, colors)
+        for term in self.all_terminals():
+            self.apply_colors(term, colors)
         self.apply_sidebar_colors(colors)
 
     def apply_sidebar_colors(self, colors=None):
@@ -1236,19 +1310,17 @@ class MainWindow(Gtk.ApplicationWindow):
             term.match_set_cursor_name(tag, "pointer")
 
     def apply_config_to_terminals(self):
-        for session in self.sessions.values():
-            if session.terminal:
-                # Re-applying adds a second URL matcher; clear first.
-                session.terminal.match_remove_all()
-                self.configure_terminal(session.terminal)
+        for term in self.all_terminals():
+            # Re-applying adds a second URL matcher; clear first.
+            term.match_remove_all()
+            self.configure_terminal(term)
         self.apply_sidebar_colors()
 
     def set_font_scale(self, scale):
         scale = max(0.5, min(3.0, scale))
         self.config["font_scale"] = round(scale, 2)
-        for session in self.sessions.values():
-            if session.terminal:
-                session.terminal.set_font_scale(scale)
+        for term in self.all_terminals():
+            term.set_font_scale(scale)
         self.save_config()
 
     def on_terminal_button_press(self, term, event):
@@ -1450,7 +1522,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if kind == "s":
             self.show_session(self.sessions[item_id], focus=False)
         else:
-            self.selected_ws_id = item_id
+            self.show_workspace(self.workspace_by_id(item_id), focus=False)
 
     def on_row_activated(self, _tree, path, _column):
         it = self.store.get_iter(path)
@@ -1471,10 +1543,11 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def on_tree_button_release(self, _tree, event):
         if event.button == 1:
-            session = self.current_session()
+            shown = self.shown_ws_id or self.current_id
+            term = self.visible_terminal()
             _m, it = self.tree.get_selection().get_selected()
-            if session and it and self.store[it][1] == session.id and session.terminal:
-                GLib.idle_add(session.terminal.grab_focus)
+            if shown and it and self.store[it][1] == shown and term:
+                GLib.idle_add(term.grab_focus)
         return False
 
     def on_tree_button_press(self, tree, event):
@@ -1562,6 +1635,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if not session.spawned:
             self.spawn(session, "auto")
         self.current_id = session.id
+        self.shown_ws_id = None
         self.selected_ws_id = self.workspace_of(session).id
         self.stack.set_visible_child_name(session.id)
         if session.state == "done":
@@ -1575,6 +1649,20 @@ class MainWindow(Gtk.ApplicationWindow):
             GLib.idle_add(session.terminal.grab_focus)
         self.schedule_save()
 
+    def show_workspace(self, ws, focus=True):
+        """Show the workspace's own shell, starting it on first show."""
+        if not ws.terminal:
+            self.spawn_workspace_terminal(ws)
+        self.current_id = None
+        self.shown_ws_id = self.selected_ws_id = ws.id
+        self.stack.set_visible_child_name(ws.page)
+        self.select_row(ws.id)
+        self.update_title()
+        self.update_status()
+        if focus:
+            GLib.idle_add(ws.terminal.grab_focus)
+        self.schedule_save()
+
     def ordered_sessions(self):
         return [s for ws in self.workspaces for s in ws.sessions]
 
@@ -1583,7 +1671,18 @@ class MainWindow(Gtk.ApplicationWindow):
         if not order:
             return
         cur = self.current_session()
-        idx = order.index(cur) if cur in order else -step
+        if cur in order:
+            idx = order.index(cur)
+        elif self.shown_ws_id:
+            # Between the workspace's sessions and those of the workspaces before it.
+            before = 0
+            for ws in self.workspaces:
+                if ws.id == self.shown_ws_id:
+                    break
+                before += len(ws.sessions)
+            idx = before - 1 if step > 0 else before
+        else:
+            idx = -step
         self.show_session(order[(idx + step) % len(order)], focus=True)
 
     def jump_to_attention(self):
@@ -1600,7 +1699,9 @@ class MainWindow(Gtk.ApplicationWindow):
     def update_title(self):
         count = sum(1 for s in self.sessions.values() if s.needs_attention)
         cur = self.current_session()
-        title = f"{cur.display_name} — {APP_SHORT}" if cur else APP_NAME
+        ws = self.workspace_by_id(self.shown_ws_id) if self.shown_ws_id else None
+        title = f"{cur.display_name} — {APP_SHORT}" if cur else \
+            f"{ws.name} — {APP_SHORT}" if ws else APP_NAME
         if count:
             title = f"({count}) {title}"
         self.set_title(title)
@@ -1630,6 +1731,12 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def update_status(self):
         cur = self.current_session()
+        ws = self.workspace_by_id(self.shown_ws_id) if self.shown_ws_id else None
+        if not cur and ws:
+            self.status.set_text("   ·   ".join(
+                [ws.cwd.replace(os.path.expanduser("~"), "~", 1),
+                 "workspace shell" if ws.alive else "workspace shell exited"]))
+            return
         if not cur:
             self.status.set_text("")
             return
@@ -1692,12 +1799,12 @@ class MainWindow(Gtk.ApplicationWindow):
             if rest:
                 nxt = rest[min(idx, len(rest) - 1)]
                 self.current_id = nxt.id
-            else:
-                self.stack.set_visible_child_name("__placeholder__")
             self.selected_ws_id = ws.id
         self.rebuild_tree()
         if self.current_id:
             self.show_session(self.sessions[self.current_id], focus=True)
+        elif not self.shown_ws_id:
+            self.show_workspace(ws, focus=True)
         self.update_title()
         self.update_status()
         self.update_spinner()
@@ -1714,10 +1821,17 @@ class MainWindow(Gtk.ApplicationWindow):
             for s in list(ws.sessions):
                 self.close_session(s)
             self.config["confirm_close"] = saved
+        idx = self.workspaces.index(ws)
+        self.destroy_workspace_terminal(ws)
         self.workspaces.remove(ws)
         if not self.workspaces:
             self.workspaces.append(Workspace(uuid.uuid4().hex, "Default", os.path.expanduser("~")))
+        if self.selected_ws_id == ws.id:
+            self.selected_ws_id = None
         self.rebuild_tree()
+        if self.shown_ws_id == ws.id:
+            self.shown_ws_id = None
+            self.show_workspace(self.workspaces[min(idx, len(self.workspaces) - 1)], focus=True)
         self.save_layout()
 
     def move_session(self, s, step):
@@ -1757,9 +1871,8 @@ class MainWindow(Gtk.ApplicationWindow):
             ws = Workspace(uuid.uuid4().hex, name.get_text().strip() or "Workspace",
                            folder.get_filename() or os.path.expanduser("~"))
             self.workspaces.append(ws)
-            self.selected_ws_id = ws.id
             self.rebuild_tree()
-            self.select_row(ws.id)
+            self.show_workspace(ws, focus=True)
             self.save_layout()
         dlg.destroy()
 
@@ -1934,7 +2047,7 @@ class MainWindow(Gtk.ApplicationWindow):
         shift = Gdk.ModifierType.SHIFT_MASK
         key = Gdk.keyval_to_lower(event.keyval)
         cur = self.current_session()
-        term = cur.terminal if cur else None
+        term = self.visible_terminal()
         term_focused = term is not None and term.has_focus()
 
         if state == ctrl | shift:
@@ -1982,7 +2095,13 @@ class MainWindow(Gtk.ApplicationWindow):
         if state == 0 and key == Gdk.KEY_F9:
             self.sidebar_button.set_active(not self.sidebar_button.get_active())
             return True
-        if term_focused and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+        if term_focused and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not cur:
+            ws = self.workspace_by_id(self.shown_ws_id)
+            if ws and not ws.alive:
+                self.spawn_workspace_terminal(ws)
+                self.show_workspace(ws)
+                return True
+        if term_focused and cur and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             if not cur.alive:
                 self.restart(cur, "auto")
                 return True

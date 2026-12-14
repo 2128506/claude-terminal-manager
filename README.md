@@ -8,6 +8,7 @@ A small terminal manager for Claude Code on Linux (GTK3 + VTE, Python):
 - **Session status** from Claude Code hooks: a spinning blue dot while working, an orange dot when Claude needs input or permission, a green, bold dot when it finished while you were elsewhere. Workspaces show counts. The window title shows how many sessions need you, and the taskbar entry flashes.
 - **Resume after restart or reboot.** Each session reopens in its own conversation (`claude --resume <id>`) in its own folder. This works even after a crash, power loss or forced logout, because the hook records the conversation id while you work, not when the app quits.
 - **Session names follow Claude.** A session takes the title Claude Code gives its terminal (the conversation's topic), and shows as *New session* until there is one. Rename it (F2) to keep your own name; the rename dialog can switch following back on. A name you type when creating a session is kept too.
+- **Workspace shell.** Selecting a workspace in the sidebar shows its own plain terminal, opened in the workspace's folder, for git, builds and the like. It starts the first time you select the workspace; after `exit`, press Enter for a new one. It isn't tracked as a Claude session.
 - **Status bar** for the selected session: folder, state, model and effort level (e.g. `Opus 5.5 (high effort)`), and conversation id.
 - **Native window frame** (Cinnamon/Muffin draws it), a toolbar below it, and a **Settings** button.
 
