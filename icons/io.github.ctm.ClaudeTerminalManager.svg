@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- ctm: a terminal prompt with AI sparkles on a violet-to-blue tile -->
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#8f5bff"/><stop offset="1" stop-color="#2f6bff"/></linearGradient></defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#g)"/>
+  <path d="M28 66 L46 80 L28 94" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="54" y="88" width="30" height="9" rx="4.5" fill="#fff"/>
+  <path d="M92,14 Q92,36 114,36 Q92,36 92,58 Q92,36 70,36 Q92,36 92,14 Z" fill="#fff"/><path d="M109,53 Q109,62 118,62 Q109,62 109,71 Q109,62 100,62 Q109,62 109,53 Z" fill="#ffe38a"/>
+</svg>

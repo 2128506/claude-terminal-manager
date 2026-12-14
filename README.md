@@ -1,0 +1,70 @@
+# ctm — Claude Terminal Manager
+
+A small terminal manager for Claude Code on Linux (GTK3 + VTE, Python):
+
+- **Workspaces and sessions** in a sidebar tree, one terminal per session. Workspaces show their folder below the name, sessions the model and effort level.
+- **Session status** from Claude Code hooks: a spinning blue dot while working, an orange dot when Claude needs input or permission, a green, bold dot when it finished while you were elsewhere. Workspaces show counts. The window title shows how many sessions need you, and the taskbar entry flashes.
+- **Resume after restart or reboot.** Each session reopens in its own conversation (`claude --resume <id>`) in its own folder. This works even after a crash, power loss or forced logout, because the hook records the conversation id while you work, not when the app quits.
+- **Session names follow Claude.** A session takes the title Claude Code gives its terminal (the conversation's topic), and shows as *New session* until there is one. Rename it (F2) to keep your own name; the rename dialog can switch following back on. A name you type when creating a session is kept too.
+- **Status bar** for the selected session: folder, state, model and effort level (e.g. `Opus 5.5 (high effort)`), and conversation id.
+- **Native window frame** (Cinnamon/Muffin draws it), a toolbar below it, and a **Settings** button.
+
+## Install (Linux Mint 22 / Ubuntu 24.04)
+
+```sh
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91   # usually already present on Mint
+./install.sh
+```
+
+This copies ctm to `~/.local/share/ctm`, adds `~/.local/bin/ctm` and a menu entry, and adds ctm's hooks to `~/.claude/settings.json`. Existing settings and hooks are kept, and a timestamped backup of the file is made first (only the latest one is kept).
+
+Then, in **Settings**, turn on **Start ctm when I log in** if you want everything back automatically after a reboot.
+
+Uninstall: `./install.sh --uninstall` (removes only ctm's hooks; your other hooks stay).
+
+## How it works
+
+Every session's terminal runs with `CTM_PANE=<id>` in its environment. The hook (`ctm-hook.py`) runs on Claude Code events, but only does anything when `CTM_PANE` is set, so Claude runs outside ctm are unaffected. It writes `~/.local/state/ctm/panes/<id>.json` with the conversation id, folder and state. ctm watches that folder. The layout (workspaces, session names, folders, window size) is in `~/.local/state/ctm/layout.json`.
+
+When ctm starts, each session:
+
+| Last known state | Starts as |
+|---|---|
+| Conversation recorded, transcript exists | `claude --resume <id>` |
+| You ended Claude yourself (`/exit`, Ctrl+D, `/logout`) | your shell in that folder |
+| Nothing recorded, or transcript gone | a new `claude` |
+
+When Claude exits inside a session you get your shell back in the same terminal. Running `claude` there again is tracked like any other session. **Resume** in the toolbar (Ctrl+Shift+R) restarts the session in its conversation. The arrow next to it offers a new conversation, the `claude --resume` picker, or a plain shell.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| Ctrl+Shift+T / Ctrl+Shift+N | New session / new workspace |
+| Ctrl+PageDown / Ctrl+PageUp | Next / previous session |
+| Ctrl+Shift+J | Jump to a session that needs you (permission requests first) |
+| Ctrl+Shift+R | Restart the session in its conversation |
+| Ctrl+Shift+W | Close session (the conversation stays in Claude's history) |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste |
+| Shift+Enter | New line in Claude's prompt (sends Esc+Enter; can be turned off) |
+| Ctrl+= / Ctrl+- / Ctrl+0 | Zoom in / out / reset |
+| F2 | Rename session (keeps your name instead of Claude's title) |
+| F9 | Show / hide sidebar (also the first toolbar button) |
+| Ctrl+, | Settings |
+| Ctrl+click | Open link |
+
+Right-click a session or workspace for rename, move up/down, move to another workspace, copy the conversation id, open the folder, or close.
+
+## Settings
+
+Claude command and extra arguments (e.g. `--model opus`, used for every start and resume), font, scrollback, colors (follow the system theme, dark, light, or the same as GNOME Terminal's default profile, which also follows later changes made there), start all sessions at launch or each one when first opened, Shift+Enter behaviour, desktop notifications, close confirmation, autostart, and hook install/remove.
+
+## Notes
+
+- Hooks are registered for SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification, Stop, Interrupt, StopFailure and PostModelSwitch. If an older Claude Code version complains about an unknown hook event, reinstall with `ctm --install-hooks --basic` (leaves out the last three). Without Interrupt, a session you interrupt with Esc shows "working" until Claude's idle notification arrives. Without PostModelSwitch, a model change with `/model` shows in the status bar after Claude's next reply.
+- If you move the ctm folder, Settings shows that the hooks point to the old location. Click **Reinstall**.
+- Only one ctm window runs at a time. Starting it again brings the existing window forward.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
