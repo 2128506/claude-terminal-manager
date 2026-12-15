@@ -57,6 +57,8 @@ When Claude exits inside a session you get your shell back in the same terminal.
 | Ctrl+, | Settings |
 | Ctrl+click | Open link |
 
+Dropping files on a terminal pastes their paths, so dragging an image into a session attaches it to Claude's prompt, as in GNOME Terminal. Dropped text is pasted as is.
+
 Right-click a session or workspace for rename, move up/down, move to another workspace, copy the conversation id, open the folder, or close.
 
 ## Settings

@@ -143,6 +143,8 @@ URL_REGEX = r"\b(?:https?|ftp|file)://[\w\-.~:/?#\[\]@!$&'()*+,;=%]*[\w/#=&%~\-+
 PCRE2_UTF = 0x00080000
 PCRE2_MULTILINE = 0x00000400
 
+DROP_URIS, DROP_TEXT = 1, 2  # drag target ids for terminals
+
 SPINNER = "◐◓◑◒"
 COLORS = {
     "working": "#3584e4",
@@ -1103,6 +1105,7 @@ class MainWindow(Gtk.ApplicationWindow):
         except TypeError:
             pass  # signal gone in a future VTE; sessions then keep their names
         term.connect("button-press-event", self.on_terminal_button_press)
+        self.accept_drops(term)
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.add(term)
@@ -1183,6 +1186,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.configure_terminal(term)
         term.connect("child-exited", self.on_workspace_child_exited, ws)
         term.connect("button-press-event", self.on_terminal_button_press)
+        self.accept_drops(term)
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.add(term)
@@ -1387,6 +1391,38 @@ class MainWindow(Gtk.ApplicationWindow):
         if self._url_regex:
             tag = term.match_add_regex(self._url_regex, 0)
             term.match_set_cursor_name(tag, "pointer")
+
+    def accept_drops(self, term):
+        """Paste dropped files as quoted paths and dropped text as is, like GNOME Terminal.
+
+        Claude Code attaches an image when its path is pasted, so this is what makes
+        dragging a screenshot into a session work.
+        """
+        targets = [Gtk.TargetEntry.new("text/uri-list", 0, DROP_URIS)]
+        targets += [Gtk.TargetEntry.new(t, 0, DROP_TEXT)
+                    for t in ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain")]
+        term.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.COPY)
+        term.connect("drag-data-received", self.on_terminal_drop)
+
+    def on_terminal_drop(self, term, _context, _x, _y, data, info, _time):
+        if info == DROP_URIS:
+            words = []
+            for uri in data.get_uris() or []:
+                try:
+                    path = GLib.filename_from_uri(uri)[0]
+                except GLib.Error:
+                    path = uri  # not a local file: paste the URI itself
+                words.append(GLib.shell_quote(path))
+            text = " ".join(words) + " " if words else ""
+        else:
+            text = data.get_text() or ""
+        if not text:
+            return
+        if hasattr(term, "paste_text"):
+            term.paste_text(text)  # bracketed paste when the program asks for it
+        else:
+            term.feed_child(text.encode())
+        term.grab_focus()
 
     def apply_config_to_terminals(self):
         for term in self.all_terminals():
