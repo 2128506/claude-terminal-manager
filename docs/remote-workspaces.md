@@ -1,8 +1,7 @@
 # Remote workspaces
 
 Design for working on UNIX systems that Claude Code can't run on (AIX, Solaris,
-FreeBSD, …) from a ctm session on Linux. Status: steps 1 (`rx`, `ctm-rx.py`) and 2 (workspace binding and remote
-shell) done; step 3 (sessions) to do.
+FreeBSD, …) from a ctm session on Linux. Status: implemented (steps 1 to 3). User documentation is in README.md.
 
 ## Goal
 
@@ -130,10 +129,12 @@ may leave the remote command running (no tty).
   exit: "Disconnected from host. Press Enter to reconnect".
 - `platform` is shown on the workspace row (`⇄ power710 · AIX 7.1 powerpc ·
   folder`), its tooltip and the status bar, and given to Claude (step 3).
-- Sessions get `rx` on PATH, the `CTM_REMOTE*` variables, and on fresh starts
-  and resumes `--append-system-prompt` saying the tree is mirrored to the host
-  (platform), to build/test/run with `rx`, and not to build locally.
-- Status bar: the remote path of the session's folder; tooltip: last sync.
+- Sessions get `rx` on PATH (a link in `$XDG_RUNTIME_DIR/ctm/bin` to the running
+  copy's `ctm-rx.py`), the `CTM_REMOTE*` variables, and whenever Claude starts
+  `--append-system-prompt` saying the tree is mirrored to the host (platform),
+  to build/test/run with `rx`, and not to build locally.
+- Status bar: the remote path of the session's folder. (The last sync time in
+  the tooltip was dropped: rx would need to report back to ctm.)
 - Local workspaces are unchanged.
 
 ## Testing

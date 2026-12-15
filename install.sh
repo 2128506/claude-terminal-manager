@@ -38,9 +38,7 @@ fi
 
 mkdir -p "$DEST" "$BIN" "$APPS"
 install -m 755 "$SRC/ctm.py" "$SRC/ctm-hook.py" "$SRC/ctm-rx.py" "$DEST/"
-# rx for sessions in remote workspaces: ctm puts this folder on their PATH.
-mkdir -p "$DEST/bin"
-ln -sf ../ctm-rx.py "$DEST/bin/rx"
+rm -rf "$DEST/bin"  # rx is linked for sessions at run time now
 install -D -m 644 "$SRC/icons/$APP_ID.svg" "$DEST/icons/$APP_ID.svg"
 sed -i '1s|.*|#!/usr/bin/python3|' "$DEST/ctm.py"
 ln -sf "$DEST/ctm.py" "$BIN/ctm"

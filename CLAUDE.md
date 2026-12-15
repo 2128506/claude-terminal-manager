@@ -10,7 +10,7 @@ ctm (Claude Terminal Manager) is a GTK3 + VTE terminal manager for Claude Code s
 
 - `ctm.py`: the whole app (hook installer, model, GTK window, CLI flags). Sections are separated by `# ----` banner comments.
 - `ctm-hook.py`: the Claude Code hook. Stdlib only, runs in a separate process for every hook event.
-- `ctm-rx.py`: `rx`, which syncs a local git tree to a checkout on a remote UNIX system over ssh and runs commands there, for remote workspaces. Stdlib only; installed as `~/.local/share/ctm/bin/rx`. Design and status in `docs/remote-workspaces.md`.
+- `ctm-rx.py`: `rx`, which syncs a local git tree to a checkout on a remote UNIX system over ssh and runs commands there, for remote workspaces. Stdlib only; ctm links it as `rx` in `$XDG_RUNTIME_DIR/ctm/bin` (`rx_bin_dir()`), which goes on the PATH of sessions in remote workspaces. Design and status in `docs/remote-workspaces.md`.
 - `icons/io.github._2128506.ClaudeTerminalManager.svg`: the app icon (see Desktop integration).
 - `install.sh`: copies both scripts and the icon to `~/.local/share/ctm`, links `~/.local/bin/ctm`, writes the desktop entry, and runs `ctm.py --install-hooks`. `--uninstall` reverses it. Both also remove the menu entry, autostart entry and icon of earlier app ids.
 
@@ -86,6 +86,7 @@ Workspace shells:
 
 Remote workspaces (design and status in `docs/remote-workspaces.md`):
 - A `Workspace` with `remote` (`{"host", "path", "setup", "platform"}`) mirrors the git tree at its folder to a checkout on a UNIX system where Claude Code can't run; `rx` (`ctm-rx.py`) syncs and runs commands there. ctm loads `ctm-rx.py` as a module (`rx_module()`) to share its ssh options (`ssh_options()`, `MASTER_OPTIONS`, so the workspace shell and `rx` use one connection) and `platform_name()`.
+- Sessions in it get `remote_env()` (`rx` on PATH, `CTM_REMOTE`, `CTM_REMOTE_LOCAL`, `CTM_REMOTE_SETUP`) and, whenever Claude starts, `--append-system-prompt` with `remote_prompt()`, which tells Claude to build and run there with `rx`. `remote_root()` is the local tree: the git top level of the workspace folder.
 - Its workspace shell is `remote_shell_argv()`: ssh into the checkout, offering to clone it if missing. The remote reports `uname` through a terminal title starting with `UNAME_TITLE`, which `on_workspace_title()` turns into `remote["platform"]`.
 - Test against remote hosts in a private X server (`Xvfb :99`, `DISPLAY=:99` for ctm and xdotool), not on the user's display: a new window takes focus, and keystrokes meant for other windows would run as commands on the remote.
 

@@ -10,6 +10,7 @@ A small terminal manager for Claude Code on Linux (GTK3 + VTE, Python):
 - **Session names follow Claude.** A session takes the title Claude Code gives its terminal (the conversation's topic), and shows as *New session* until there is one. Rename it (F2) to keep your own name; the rename dialog can switch following back on. A name you type when creating a session is kept too.
 - **Workspace shell.** Selecting a workspace in the sidebar shows its own plain terminal, opened in the workspace's folder, for git, builds and the like. It starts the first time you select the workspace; after `exit`, press Enter for a new one. It isn't tracked as a Claude session.
 - **Worktrees.** A session working in a linked git worktree (started with `claude --worktree`, moved there with Claude's EnterWorktree, or simply opened in one) shows the worktree's name in the sidebar and its name and branch in the status bar and tooltip. ctm reads this from the folder Claude Code reports in each hook event, so it follows Claude in and out of a worktree mid-session. A resumed session reopens in the folder its conversation started in. To start a session in a new worktree, tick *In a new git worktree* in the New session dialog (offered for a new conversation in a git folder) and optionally give it a name; ctm runs `claude --worktree[=<name>]`, which creates `.claude/worktrees/<name>` on a branch `worktree-<name>`.
+- **Remote systems.** A workspace can be tied to a checkout of the same repository on a UNIX system Claude Code can't run on (AIX, Solaris, FreeBSD, ...). Claude edits the local tree and builds, tests and debugs there with `rx`, which copies your changes over ssh first. See [Remote workspaces](#remote-workspaces).
 - **Status bar** for the selected session: folder, worktree, model and effort level (e.g. `Opus 5.5 (high effort)`), and conversation id.
 - **Native window frame** (Cinnamon/Muffin draws it), a toolbar below it, and a **Settings** button.
 
@@ -39,6 +40,32 @@ When ctm starts, each session:
 | Nothing recorded, or transcript gone | a new `claude` |
 
 When Claude exits inside a session you get your shell back in the same terminal. Running `claude` there again is tracked like any other session. **Resume** in the toolbar (Ctrl+Shift+R) restarts the session in its conversation. The arrow next to it offers a new conversation, the `claude --resume` picker, or a plain shell.
+
+## Remote workspaces
+
+For platform-specific work on a system where Claude Code doesn't run, such as an AIX or Solaris build machine. The same repository is checked out on your Linux box and on the remote system. Claude works in the Linux tree and you commit there; the remote checkout becomes a build mirror that `rx` keeps in step, so there is no commit, push and pull for every change.
+
+Set it up in **New workspace** or **Edit workspace** under **Remote system**:
+
+- **Host**: an ssh host as in `~/.ssh/config`. Key authentication is easiest; a password works too (see below).
+- **Remote folder**: the checkout on that system. The workspace's own folder must be in the local git tree.
+- **Setup** (optional): a shell line run on the remote before each command, to set up PATH and compilers. Empty sources `~/.profile`; `:` runs nothing.
+
+Selecting the workspace then opens its shell on the remote system, in that folder. If the folder is missing, it offers to clone your repository's origin there. The workspace row shows the host and the system (e.g. `⇄ power710 · AIX 7.1 powerpc`). That shell's ssh connection is shared with `rx`, so if the host asks for a password or a one-time code, type it there once and every `rx` call uses the open connection (it stays open ten minutes after the last use). Sessions in the workspace can't use the worktree option, since the tree maps to one remote checkout.
+
+Sessions in a remote workspace have `rx` on their PATH, and Claude is told about the remote system and to use `rx` for building and running. You can use it yourself in a session's shell, too:
+
+```sh
+rx make -j8                  # copy changed files over, then run make in the matching remote folder
+rx 'make 2>&1 | tail -50'    # one argument is a shell command line
+rx --status                  # what would be copied or removed
+rx --sync                    # copy only
+rx --help
+```
+
+`rx` copies changed, added and deleted files (tracked, and untracked ones that aren't ignored), with their exec bits and symlinks, as one tar stream. Copied files get the remote's current time, so `make` rebuilds them. Paths in the output are translated to the local tree, so compiler errors point at files Claude can open. The remote needs only `sh`, `git` and `tar`. ctm keeps its own index in the remote checkout (`.git/ctm-index`) and never touches your git state or untracked files there. If a file was changed on the remote since the last copy, `rx` overwrites it with the local version and says so.
+
+To skip permission prompts for every build, allow `Bash(rx:*)` in Claude Code's permissions.
 
 ## Keys
 

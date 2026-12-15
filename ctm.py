@@ -12,6 +12,7 @@ Usage:
     ctm --install-hooks --basic   same, without the newest hook events
     ctm --uninstall-hooks    remove ctm's hooks from ~/.claude/settings.json
 """
+import contextlib
 import glob
 import json
 import os
@@ -632,6 +633,55 @@ def remote_shell_argv(remote, origin):
         ["-t", host, "/bin/sh -c " + q(script)]
 
 
+def rx_bin_dir():
+    """A folder holding `rx`, a link to this copy's ctm-rx.py, for session PATHs."""
+    folder = os.path.join(rx_module().runtime_dir(), "bin")
+    link = os.path.join(folder, "rx")
+    os.makedirs(folder, exist_ok=True)
+    if not (os.path.islink(link) and os.readlink(link) == RX_SCRIPT):
+        tmp = f"{link}.{os.getpid()}"
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        os.symlink(RX_SCRIPT, tmp)
+        os.replace(tmp, link)
+    return folder
+
+
+def remote_root(ws):
+    """The local tree a remote workspace mirrors: the git tree of its folder."""
+    return git_repo_root(ws.cwd) or ws.cwd
+
+
+def remote_env(ws):
+    """Environment entries that give a session in a remote workspace its rx."""
+    remote = ws.remote
+    env = [f"PATH={rx_bin_dir()}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+           f"CTM_REMOTE={remote['host']}:{remote['path']}",
+           f"CTM_REMOTE_LOCAL={remote_root(ws)}"]
+    if remote.get("setup") is not None:
+        env.append(f"CTM_REMOTE_SETUP={remote['setup']}")
+    return env
+
+
+def remote_prompt(ws):
+    """What Claude is told about a remote workspace (--append-system-prompt)."""
+    remote = ws.remote
+    system = remote.get("platform") or "a UNIX-like system"
+    return (
+        f"This project's working tree ({remote_root(ws)}) is mirrored to {remote['host']}:"
+        f"{remote['path']} on {system}, where Claude Code can't run. Edit files here as "
+        f"usual, but build, test, run and debug on {remote['host']} with the `rx` command: "
+        "`rx <command>` first copies your changes there, then runs the command in the "
+        "matching remote folder, and translates paths between the two trees both ways. "
+        "Examples: `rx make -j8`, `rx 'make 2>&1 | tail -50'`, `rx ./tests/run.sh`. "
+        "Don't configure or build in the local tree. Files that exist only on the remote "
+        "(build output, logs, core dumps) can be read with `rx cat <file>`. Commands run "
+        "without a terminal, so drive interactive tools (debuggers such as dbx or gdb) in "
+        "batch mode with command files. `rx --status` shows what would be copied; "
+        "`rx --help` explains the rest. If rx can't connect, ask the user to select the "
+        "workspace in ctm, which opens a shell on the remote (and its connection).")
+
+
 def model_display_name(model):
     """claude-opus-5-5 -> Opus 5.5, claude-sonnet-4-5-20250929 -> Sonnet 4.5."""
     parts = model.split("[")[0].split("-")
@@ -1165,6 +1215,9 @@ class MainWindow(Gtk.ApplicationWindow):
         elif mode == "fresh" and worktree is not None:
             # "=" keeps a name starting with "-" from reading as an option.
             cmd += [f"--worktree={worktree}" if worktree else "--worktree"]
+        ws = self.workspace_of(session)
+        if ws and ws.remote:
+            cmd += ["--append-system-prompt", remote_prompt(ws)]
         script = shlex.join(cmd) + "\nexec " + shlex.quote(user_shell)
         return ["/bin/sh", "-c", script], mode
 
@@ -1201,6 +1254,12 @@ class MainWindow(Gtk.ApplicationWindow):
         session.alive = True
         session.pid = None
         env = [f"CTM_PANE={session.id}", f"CTM_SESSION_NAME={session.display_name}"]
+        ws = self.workspace_of(session)
+        if ws and ws.remote:
+            try:
+                env += remote_env(ws)
+            except (OSError, ImportError, SyntaxError) as e:
+                term.feed(f"\x1b[31m[ctm] rx is not available: {e}\x1b[0m\r\n".encode())
         term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, argv, env, GLib.SpawnFlags.DEFAULT,
                          None, None, -1, None, self.on_spawned, session)
         self.update_session_row(session)
@@ -1991,6 +2050,11 @@ class MainWindow(Gtk.ApplicationWindow):
             self.status.set_text("")
             return
         parts = [cur.current_dir.replace(os.path.expanduser("~"), "~", 1)]
+        ws = self.workspace_of(cur)
+        if ws and ws.remote:
+            rel = os.path.relpath(cur.current_dir, remote_root(ws))
+            where = ws.remote["path"] + ("" if rel == "." or rel.startswith("..") else "/" + rel)
+            parts.append(f"⇄ {ws.remote['host']}:{where}")
         worktree = cur.worktree
         if worktree:
             parts.append(f"worktree {os.path.basename(worktree[0])} (branch {worktree[1]})")
