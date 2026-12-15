@@ -10,6 +10,7 @@ ctm (Claude Terminal Manager) is a GTK3 + VTE terminal manager for Claude Code s
 
 - `ctm.py`: the whole app (hook installer, model, GTK window, CLI flags). Sections are separated by `# ----` banner comments.
 - `ctm-hook.py`: the Claude Code hook. Stdlib only, runs in a separate process for every hook event.
+- `ctm-rx.py`: `rx`, which syncs a local git tree to a checkout on a remote UNIX system over ssh and runs commands there, for remote workspaces. Stdlib only; installed as `~/.local/share/ctm/bin/rx`. Design and status in `docs/remote-workspaces.md`.
 - `icons/io.github._2128506.ClaudeTerminalManager.svg`: the app icon (see Desktop integration).
 - `install.sh`: copies both scripts and the icon to `~/.local/share/ctm`, links `~/.local/bin/ctm`, writes the desktop entry, and runs `ctm.py --install-hooks`. `--uninstall` reverses it. Both also remove the menu entry, autostart entry and icon of earlier app ids.
 
@@ -42,6 +43,8 @@ echo '{"hook_event_name":"Stop","session_id":"abc","cwd":"/tmp"}' \
   | CTM_PANE=test XDG_STATE_HOME=/tmp/ctm-test python3 ctm-hook.py
 cat /tmp/ctm-test/ctm/panes/test.json
 ```
+
+Exercise `rx` without a remote host: point `CTM_RX_SSH` at a fake `ssh` script that skips options (exiting 0 for `-O` and `-N`), drops the host and runs the rest with `sh -c "$*"`, and use a second clone as the remote, e.g. `CTM_RX_SSH=/path/fake-ssh CTM_REMOTE=box:/tmp/remote-clone CTM_REMOTE_SETUP= ./ctm-rx.py --status` from inside the local clone. It reads the local tree only through git, so pointing it at a real checkout is safe.
 
 Things to know when running a dev copy:
 - The app is single-instance by its GApplication id (`APP_ID`) on the D-Bus session bus. If the installed ctm is running, `python3 ctm.py` only raises that window and exits. To run the dev copy beside it, give it its own bus: `dbus-run-session -- env GTK_USE_PORTAL=0 GIO_USE_VFS=local python3 ctm.py` (without those two variables GTK spends many seconds starting portal services on the new bus).

@@ -37,7 +37,10 @@ if ! /usr/bin/python3 -c "import gi; gi.require_version('Gtk','3.0'); gi.require
 fi
 
 mkdir -p "$DEST" "$BIN" "$APPS"
-install -m 755 "$SRC/ctm.py" "$SRC/ctm-hook.py" "$DEST/"
+install -m 755 "$SRC/ctm.py" "$SRC/ctm-hook.py" "$SRC/ctm-rx.py" "$DEST/"
+# rx for sessions in remote workspaces: ctm puts this folder on their PATH.
+mkdir -p "$DEST/bin"
+ln -sf ../ctm-rx.py "$DEST/bin/rx"
 install -D -m 644 "$SRC/icons/$APP_ID.svg" "$DEST/icons/$APP_ID.svg"
 sed -i '1s|.*|#!/usr/bin/python3|' "$DEST/ctm.py"
 ln -sf "$DEST/ctm.py" "$BIN/ctm"
