@@ -32,9 +32,13 @@ def state_dir():
 def new_state(event, data, previous):
     """Return the pane state after this event, or None to keep the previous one."""
     if event == "SessionStart":
-        return "idle"
-    if event in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
+        # After a compaction the conversation goes on: an automatic one happens
+        # mid-turn, and PostCompact ends a manual one.
+        return None if data.get("source") == "compact" else "idle"
+    if event in ("UserPromptSubmit", "PreToolUse", "PostToolUse", "PreCompact"):
         return "working"
+    if event == "PostCompact":
+        return "idle" if data.get("trigger") == "manual" else None
     if event == "PermissionRequest":
         return "blocked"
     if event == "Notification":
@@ -95,7 +99,7 @@ def main():
     if state:
         record["state"] = state
     record["event"] = event
-    if event == "SessionStart":
+    if event == "SessionStart" and data.get("source") != "compact":
         record["source"] = data.get("source") or ""
         record.pop("end_reason", None)
         # Optional in SessionStart (left out e.g. after /clear or a restore);

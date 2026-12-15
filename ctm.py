@@ -189,7 +189,7 @@ CORE_EVENTS = [
     "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse",
     "PermissionRequest", "Notification", "Stop",
 ]
-EXTENDED_EVENTS = ["Interrupt", "StopFailure", "PostModelSwitch"]
+EXTENDED_EVENTS = ["Interrupt", "StopFailure", "PostModelSwitch", "PreCompact", "PostCompact"]
 HOOK_MARK = "ctm-hook.py"
 
 

@@ -64,7 +64,7 @@ Claude command and extra arguments (e.g. `--model opus`, used for every start an
 
 ## Notes
 
-- Hooks are registered for SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification, Stop, Interrupt, StopFailure and PostModelSwitch. If an older Claude Code version complains about an unknown hook event, reinstall with `ctm --install-hooks --basic` (leaves out the last three). Without Interrupt, a session you interrupt with Esc shows "working" until Claude's idle notification arrives. Without PostModelSwitch, a model change with `/model` shows in the status bar after Claude's next reply.
+- Hooks are registered for SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification, Stop, Interrupt, StopFailure, PostModelSwitch, PreCompact and PostCompact. If an older Claude Code version complains about an unknown hook event, reinstall with `ctm --install-hooks --basic` (leaves out the last five). Without Interrupt, a session you interrupt with Esc shows "working" until Claude's idle notification arrives. Without PostModelSwitch, a model change with `/model` shows in the status bar after Claude's next reply. Without PreCompact and PostCompact, a session running `/compact` does not show as working.
 - If you move the ctm folder, Settings shows that the hooks point to the old location. Click **Reinstall**.
 - Only one ctm window runs at a time. Starting it again brings the existing window forward.
 
