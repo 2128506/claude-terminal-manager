@@ -4,12 +4,13 @@
 
 A small terminal manager for Claude Code on Linux (GTK3 + VTE, Python):
 
-- **Workspaces and sessions** in a sidebar tree, one terminal per session. Workspaces show their folder below the name, sessions the model and effort level.
+- **Workspaces and sessions** in a sidebar tree, one terminal per session. Workspaces show their folder below the name, sessions the model and effort level, and `⎇ <name>` while the session works in a git worktree.
 - **Session status** from Claude Code hooks: a spinning blue dot while working, an orange dot when Claude needs input or permission, a green, bold dot when it finished while you were elsewhere. Workspaces show counts. The window title shows how many sessions need you, and the taskbar entry flashes.
 - **Resume after restart or reboot.** Each session reopens in its own conversation (`claude --resume <id>`) in its own folder. This works even after a crash, power loss or forced logout, because the hook records the conversation id while you work, not when the app quits.
 - **Session names follow Claude.** A session takes the title Claude Code gives its terminal (the conversation's topic), and shows as *New session* until there is one. Rename it (F2) to keep your own name; the rename dialog can switch following back on. A name you type when creating a session is kept too.
 - **Workspace shell.** Selecting a workspace in the sidebar shows its own plain terminal, opened in the workspace's folder, for git, builds and the like. It starts the first time you select the workspace; after `exit`, press Enter for a new one. It isn't tracked as a Claude session.
-- **Status bar** for the selected session: folder, state, model and effort level (e.g. `Opus 5.5 (high effort)`), and conversation id.
+- **Worktrees.** A session working in a linked git worktree (started with `claude --worktree`, moved there with Claude's EnterWorktree, or simply opened in one) shows the worktree's name in the sidebar and its name and branch in the status bar and tooltip. ctm reads this from the folder Claude Code reports in each hook event, so it follows Claude in and out of a worktree mid-session. A resumed session reopens in the folder its conversation started in. To start a session in a new worktree, tick *In a new git worktree* in the New session dialog (offered for a new conversation in a git folder) and optionally give it a name; ctm runs `claude --worktree[=<name>]`, which creates `.claude/worktrees/<name>` on a branch `worktree-<name>`.
+- **Status bar** for the selected session: folder, worktree, model and effort level (e.g. `Opus 5.5 (high effort)`), and conversation id.
 - **Native window frame** (Cinnamon/Muffin draws it), a toolbar below it, and a **Settings** button.
 
 ## Install (Linux Mint 22 / Ubuntu 24.04)

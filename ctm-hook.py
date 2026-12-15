@@ -101,6 +101,13 @@ def main():
             record["transcript_path"] = data.get("transcript_path") or ""
             record["cwd"] = data.get("cwd") or record.get("cwd") or ""
 
+    # "cwd" above is where the conversation started, and where ctm resumes it.
+    # Claude Code's own folder can move later (EnterWorktree / ExitWorktree), so
+    # the latest one is kept apart for display.
+    if isinstance(data.get("cwd"), str) and data["cwd"] and \
+            (not session_id or session_id == record.get("session_id")):
+        record["current_cwd"] = data["cwd"]
+
     state = new_state(event, data, record.get("state"))
     if state:
         record["state"] = state

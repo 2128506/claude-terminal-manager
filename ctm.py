@@ -368,7 +368,21 @@ class Session:
 
     @property
     def work_dir(self):
+        """Where the conversation started: ctm resumes it there."""
         return self.record.get("cwd") or self.cwd
+
+    @property
+    def current_dir(self):
+        """Claude Code's folder now: it can move into a worktree mid-session. Before the
+        hook reports from this run, that is where the session starts."""
+        if self.state in ("idle", "working", "blocked", "done"):
+            return self.record.get("current_cwd") or self.work_dir
+        return self.work_dir
+
+    @property
+    def worktree(self):
+        """(root, branch) of the git worktree the session works in, or None."""
+        return git_worktree(self.current_dir)
 
 
 class Workspace:
@@ -481,6 +495,66 @@ def transcript_model(path):
     except OSError:
         pass
     _model_cache[path] = (key, result)
+    return result
+
+
+def git_repo_root(path):
+    """The folder holding .git (a folder, or a file in a worktree) above path, or None."""
+    directory = os.path.abspath(path) if path else ""
+    while directory:
+        if os.path.exists(os.path.join(directory, ".git")):
+            return directory
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return None
+        directory = parent
+    return None
+
+
+WORKTREE_TTL = 5.0
+_worktree_cache = {}
+
+
+def git_worktree(path):
+    """Return (worktree root, branch) if path is inside a linked git worktree
+    (`git worktree add`, `claude --worktree`, EnterWorktree), else None.
+
+    A linked worktree's root holds a .git file "gitdir: <repo>/.git/worktrees/<name>";
+    the main checkout has a .git folder, and a submodule's gitdir is under modules/.
+    The branch comes from that gitdir's HEAD (a short commit id when detached).
+    Results are cached for a few seconds, since the sidebar redraws often."""
+    if not path:
+        return None
+    now = time.monotonic()
+    cached = _worktree_cache.get(path)
+    if cached and now - cached[0] < WORKTREE_TTL:
+        return cached[1]
+    result = None
+    directory = os.path.abspath(path)
+    while True:
+        dotgit = os.path.join(directory, ".git")
+        if os.path.isdir(dotgit):
+            break
+        if os.path.isfile(dotgit):
+            try:
+                with open(dotgit, encoding="utf-8") as f:
+                    line = f.readline().strip()
+                gitdir = os.path.join(directory, line[len("gitdir:"):].strip()) \
+                    if line.startswith("gitdir:") else ""
+                if os.path.basename(os.path.dirname(os.path.normpath(gitdir))) == "worktrees":
+                    with open(os.path.join(gitdir, "HEAD"), encoding="utf-8") as f:
+                        head = f.readline().strip()
+                    branch = head[len("ref: refs/heads/"):] if head.startswith("ref: refs/heads/") \
+                        else head[5:] if head.startswith("ref: ") else head[:8]
+                    result = (directory, branch)
+            except OSError:
+                pass
+            break
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    _worktree_cache[path] = (now, result)
     return result
 
 
@@ -984,7 +1058,9 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         return True
 
-    def build_argv(self, session, mode):
+    def build_argv(self, session, mode, worktree=None):
+        """worktree (fresh starts only): None, or a name for `claude --worktree`, ""
+        letting Claude Code pick one."""
         record = session.record
         conversation = record.get("session_id")
         if mode == "auto":
@@ -1008,10 +1084,13 @@ class MainWindow(Gtk.ApplicationWindow):
             cmd += ["--resume", conversation]
         elif mode == "pick":
             cmd += ["--resume"]
+        elif mode == "fresh" and worktree is not None:
+            # "=" keeps a name starting with "-" from reading as an option.
+            cmd += [f"--worktree={worktree}" if worktree else "--worktree"]
         script = shlex.join(cmd) + "\nexec " + shlex.quote(user_shell)
         return ["/bin/sh", "-c", script], mode
 
-    def spawn(self, session, mode):
+    def spawn(self, session, mode, worktree=None):
         if session.terminal:
             self.destroy_terminal(session)
         if mode in ("fresh", "pick") and session.auto_name:
@@ -1036,7 +1115,7 @@ class MainWindow(Gtk.ApplicationWindow):
             cwd = session.cwd if os.path.isdir(session.cwd) else os.path.expanduser("~")
             term.feed(f"\x1b[33m[ctm] Folder {session.work_dir} not found, using {cwd}]\x1b[0m\r\n"
                       .encode())
-        argv, mode = self.build_argv(session, mode)
+        argv, mode = self.build_argv(session, mode, worktree)
         session.spawn_mode = mode
         session.spawn_ts = time.time()
         session.spawned = True
@@ -1411,12 +1490,18 @@ class MainWindow(Gtk.ApplicationWindow):
             dot = f"<span foreground='{COLORS['idle']}'>○</span>"
             name = f"<i>{name}</i>"
         details = self.model_label(s, " · ")
+        worktree = s.worktree
+        if worktree:
+            details = " · ".join(filter(None, [details, "⎇ " + os.path.basename(worktree[0])]))
         if details:
             name += f"\n<small><span alpha='60%'>{GLib.markup_escape_text(details)}</span></small>"
         return dot, name
 
     def session_tooltip(self, s):
-        lines = [s.display_name, s.work_dir, "Status: " + STATE_TEXT.get(s.state, s.state)]
+        lines = [s.display_name, s.current_dir, "Status: " + STATE_TEXT.get(s.state, s.state)]
+        worktree = s.worktree
+        if worktree:
+            lines.append(f"Worktree: {os.path.basename(worktree[0])} (branch {worktree[1]})")
         if s.conversation_id:
             lines.append("Conversation: " + s.conversation_id)
         if s.state == "blocked" and s.record.get("message"):
@@ -1740,8 +1825,11 @@ class MainWindow(Gtk.ApplicationWindow):
         if not cur:
             self.status.set_text("")
             return
-        parts = [cur.work_dir.replace(os.path.expanduser("~"), "~", 1),
-                 STATE_TEXT.get(cur.state, cur.state)]
+        parts = [cur.current_dir.replace(os.path.expanduser("~"), "~", 1)]
+        worktree = cur.worktree
+        if worktree:
+            parts.append(f"worktree {os.path.basename(worktree[0])} (branch {worktree[1]})")
+        parts.append(STATE_TEXT.get(cur.state, cur.state))
         label = self.model_label(cur, " · ")
         if label:
             parts.append(label)
@@ -1762,12 +1850,12 @@ class MainWindow(Gtk.ApplicationWindow):
             return self.workspace_of(cur)
         return self.workspaces[0] if self.workspaces else None
 
-    def add_session(self, ws, name, cwd, mode, auto_name=True):
+    def add_session(self, ws, name, cwd, mode, auto_name=True, worktree=None):
         session = Session(uuid.uuid4().hex, name, cwd, auto_name)
         ws.sessions.append(session)
         ws.expanded = True
         self.sessions[session.id] = session
-        self.spawn(session, mode)
+        self.spawn(session, mode, worktree)
         self.current_id = session.id
         self.rebuild_tree()
         self.show_session(session, focus=True)
@@ -1907,15 +1995,42 @@ class MainWindow(Gtk.ApplicationWindow):
         start.append("pick", "Pick a past conversation")
         start.append("shell", "Shell only")
         start.set_active_id("fresh")
+        # claude --worktree makes <repo>/.claude/worktrees/<name> on branch worktree-<name>.
+        use_worktree = Gtk.CheckButton(label="In a new git _worktree", use_underline=True)
+        use_worktree.set_tooltip_text(
+            "Start Claude with --worktree: an isolated checkout under .claude/worktrees/ "
+            "in the repository, on a new branch worktree-<name>. Claude asks whether to "
+            "keep or remove it when the session ends.")
+        worktree_name = Gtk.Entry(activates_default=True, hexpand=True)
+        worktree_name.set_placeholder_text("name (optional)")
+        worktree_name.set_tooltip_text("Leave empty to let Claude pick a name. "
+                                       "#1234 or a pull request URL checks out that pull request.")
+        worktree_box = Gtk.Box(spacing=8)
+        worktree_box.pack_start(use_worktree, False, False, 0)
+        worktree_box.pack_start(worktree_name, True, True, 0)
+
+        def update_worktree(*_):
+            possible = start.get_active_id() == "fresh" and \
+                git_repo_root(folder.get_filename() or start_dir) is not None
+            use_worktree.set_sensitive(possible)
+            worktree_name.set_sensitive(possible and use_worktree.get_active())
+        folder.connect("selection-changed", update_worktree)
+        start.connect("changed", update_worktree)
+        use_worktree.connect("toggled", update_worktree)
+        update_worktree()
         grid_row(grid, 0, "_Folder", folder)
         grid_row(grid, 1, "_Name", name)
         grid_row(grid, 2, "_Start with", start)
+        grid.attach(worktree_box, 1, 3, 1, 1)
         dlg.show_all()
         name.grab_focus()
         if dlg.run() == Gtk.ResponseType.OK:
             path = folder.get_filename() or start_dir
             typed = name.get_text().strip()
-            self.add_session(ws, typed, path, start.get_active_id(), auto_name=not typed)
+            worktree = worktree_name.get_text().strip() \
+                if use_worktree.get_sensitive() and use_worktree.get_active() else None
+            self.add_session(ws, typed, path, start.get_active_id(), auto_name=not typed,
+                             worktree=worktree)
         dlg.destroy()
 
     def rename_dialog(self, session):
