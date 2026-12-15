@@ -65,6 +65,23 @@ def q(s):
     return shlex.quote(s)
 
 
+def ssh_command():
+    return shlex.split(os.environ.get("CTM_RX_SSH") or "ssh")
+
+
+def ssh_options():
+    """Options of every ssh to a remote, ctm's workspace shell included, so all
+    share one connection per host."""
+    return ["-o", "ControlPath=" + os.path.join(runtime_dir(), "ssh-%C"),
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
+
+
+# For a connection that may become the shared one: it stays up for a while after
+# its last user, and compresses (source text over slow links).
+MASTER_OPTIONS = ["-o", "ControlMaster=auto", "-o", "ControlPersist=" + CONTROL_PERSIST,
+                  "-o", "Compression=yes"]
+
+
 def runtime_dir():
     base = os.environ.get("XDG_RUNTIME_DIR") or os.path.join(
         tempfile.gettempdir(), f"ctm-{os.getuid()}")
@@ -195,14 +212,12 @@ def local_files(root):
 class Remote:
     def __init__(self, host, root, setup):
         self.host, self.root, self.setup = host, root, setup
-        self.ssh = shlex.split(os.environ.get("CTM_RX_SSH") or "ssh")
+        self.ssh = ssh_command()
         self.key = hashlib.sha1(f"{host}:{root}".encode()).hexdigest()[:16]
 
     def ssh_argv(self, *args):
-        return self.ssh + [
-            "-o", "ControlPath=" + os.path.join(runtime_dir(), "ssh-%C"),
-            "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", *args]
+        return self.ssh + ssh_options() + [
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *args]
 
     def ensure_master(self):
         """Start the shared connection unless one runs. It must work without
@@ -216,9 +231,7 @@ class Remote:
             # A file, not a pipe: the backgrounded master may keep it open.
             with tempfile.TemporaryFile() as err:
                 r = subprocess.run(
-                    self.ssh_argv("-o", "ControlMaster=auto", "-o",
-                                  "ControlPersist=" + CONTROL_PERSIST,
-                                  "-o", "Compression=yes", "-f", "-N", self.host),
+                    self.ssh_argv(*MASTER_OPTIONS, "-f", "-N", self.host),
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
                 if r.returncode != 0:
                     err.seek(0)

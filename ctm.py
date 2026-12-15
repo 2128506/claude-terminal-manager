@@ -18,6 +18,7 @@ import os
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -45,6 +46,7 @@ APP_SHORT = "ctm"
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 HOOK_SCRIPT = os.path.join(HERE, "ctm-hook.py")
+RX_SCRIPT = os.path.join(HERE, "ctm-rx.py")
 ICON_FILE = os.path.join(HERE, "icons", APP_ID + ".svg")
 FALLBACK_ICON = "utilities-terminal"
 
@@ -388,11 +390,15 @@ class Session:
 
 
 class Workspace:
-    def __init__(self, wid, name, cwd, expanded=True):
+    def __init__(self, wid, name, cwd, expanded=True, remote=None):
         self.id = wid
         self.name = name
         self.cwd = cwd
         self.expanded = expanded
+        # A remote workspace mirrors the git tree at cwd to a checkout on a UNIX
+        # system over ssh, where rx builds and runs things: {"host", "path",
+        # "setup" (None: rx's default), "platform" (from uname, once connected)}.
+        self.remote = remote
         self.sessions = []
         # The workspace's own shell, shown when its row is selected; started on first show.
         self.terminal = None
@@ -405,8 +411,11 @@ class Workspace:
         return "ws:" + self.id
 
     def to_json(self):
-        return {"id": self.id, "name": self.name, "cwd": self.cwd, "expanded": self.expanded,
+        data = {"id": self.id, "name": self.name, "cwd": self.cwd, "expanded": self.expanded,
                 "sessions": [s.to_json() for s in self.sessions]}
+        if self.remote:
+            data["remote"] = self.remote
+        return data
 
 
 STATE_TEXT = {
@@ -558,6 +567,69 @@ def git_worktree(path):
         directory = parent
     _worktree_cache[path] = (now, result)
     return result
+
+
+_rx = None
+
+
+def rx_module():
+    """ctm-rx.py loaded as a module, for the ssh options and platform names it
+    shares with ctm."""
+    global _rx
+    if _rx is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ctm_rx", RX_SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _rx = module
+    return _rx
+
+
+def git_origin(path):
+    """The origin URL of the repository at path, unless it is a local path (which
+    a remote system can't clone)."""
+    try:
+        r = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    url = r.stdout.decode(errors="replace").strip() if r.returncode == 0 else ""
+    if not url or url.startswith(("/", ".", "~", "file:")):
+        return None
+    return url
+
+
+# The workspace shell of a remote workspace reports the remote's uname through a
+# terminal title starting with this, so ctm learns the platform without another
+# connection.
+UNAME_TITLE = "ctm-uname|"
+
+
+def remote_shell_argv(remote, origin):
+    """ssh into the remote checkout, as the shared connection rx uses (so a
+    password typed here serves rx too). The remote command is a single line for
+    /bin/sh -c, which a csh login shell passes on unchanged. It runs the setup
+    line, reports uname, offers to clone the repository if the folder is missing,
+    then becomes the user's login shell."""
+    rx = rx_module()
+    host, path = remote["host"], remote["path"]
+    setup = remote.get("setup")
+    q = shlex.quote
+    steps = [rx.DEFAULT_SETUP if setup is None else setup] if setup != "" else []
+    steps.append('printf "\\033]0;' + UNAME_TITLE + '%s|%s|%s|%s|%s\\007" "`uname -s`" '
+                 '"`uname -r`" "`uname -v`" "`uname -m`" "`uname -p 2>/dev/null`"')
+    missing = [f"echo {q(f'[ctm] {path} does not exist on {host}.')}"]
+    if origin:
+        missing += [f"printf {q(f'Clone {origin} there? [y/N] ')}", "read a",
+                    f'case "$a" in [yY]*) git clone {q(origin)} {q(path)} && cd {q(path)};; esac']
+    else:
+        missing.append(f"echo {q('Clone the repository there to use this workspace.')}")
+    steps.append(f"if cd {q(path)} 2>/dev/null; then :; else " + "; ".join(missing) + "; fi")
+    steps.append('case "$SHELL" in *csh|*bash|*zsh) exec "$SHELL" -l;; '
+                 '*) exec "${SHELL:-/bin/sh}";; esac')
+    script = "; ".join(steps)
+    return rx.ssh_command() + rx.ssh_options() + rx.MASTER_OPTIONS + \
+        ["-t", host, "/bin/sh -c " + q(script)]
 
 
 def model_display_name(model):
@@ -891,8 +963,12 @@ class MainWindow(Gtk.ApplicationWindow):
         for w in layout.get("workspaces", []):
             if not isinstance(w, dict) or not w.get("id"):
                 continue
+            remote = w.get("remote")
+            if not (isinstance(remote, dict) and remote.get("host") and remote.get("path")):
+                remote = None
             ws = Workspace(w["id"], w.get("name") or "Workspace",
-                           w.get("cwd") or os.path.expanduser("~"), w.get("expanded", True))
+                           w.get("cwd") or os.path.expanduser("~"), w.get("expanded", True),
+                           remote)
             for s in w.get("sessions", []):
                 if not isinstance(s, dict) or not s.get("id"):
                     continue
@@ -1198,11 +1274,23 @@ class MainWindow(Gtk.ApplicationWindow):
         if not os.path.isdir(cwd):
             cwd = os.path.expanduser("~")
             term.feed(f"\x1b[33m[ctm] Folder {ws.cwd} not found, using {cwd}]\x1b[0m\r\n".encode())
-        user_shell = os.environ.get("SHELL") or "/bin/bash"
+        if ws.remote:
+            try:
+                argv = remote_shell_argv(ws.remote, git_origin(ws.cwd))
+            except (OSError, ImportError, SyntaxError) as e:
+                term.feed(f"\x1b[31m[ctm] Can't load {RX_SCRIPT}: {e}\x1b[0m\r\n".encode())
+                return
+            try:
+                term.connect("window-title-changed", self.on_workspace_title, ws)
+            except TypeError:
+                pass  # signal gone in a future VTE; the platform then stays unknown
+            term.feed(f"\x1b[2m[ctm] Connecting to {ws.remote['host']}…\x1b[0m\r\n".encode())
+        else:
+            argv = [os.environ.get("SHELL") or "/bin/bash"]
         ws.alive = True
         # Empty CTM_PANE keeps the hook inert if ctm itself was started from a session.
         env = ["CTM_PANE=", "CTM_SESSION_NAME="]
-        term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, [user_shell], env, GLib.SpawnFlags.DEFAULT,
+        term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, argv, env, GLib.SpawnFlags.DEFAULT,
                          None, None, -1, None, self.on_workspace_spawned, ws)
 
     def on_workspace_spawned(self, term, pid, error, ws):
@@ -1211,11 +1299,29 @@ class MainWindow(Gtk.ApplicationWindow):
             msg = error.message if error is not None else "unknown error"
             term.feed(f"\x1b[31m[ctm] Could not start: {msg}\x1b[0m\r\n".encode())
 
+    def on_workspace_title(self, term, ws):
+        """Learn the remote's platform from the title its shell's first command sets."""
+        title = term.get_window_title() or ""
+        if ws.terminal is not term or not ws.remote or not title.startswith(UNAME_TITLE):
+            return
+        uname = title[len(UNAME_TITLE):].replace("|", "\n").encode()
+        platform = rx_module().platform_name(uname)
+        if platform and platform != ws.remote.get("platform"):
+            ws.remote["platform"] = platform
+            self.update_workspace_row(ws)
+            if ws.id == self.shown_ws_id:
+                self.update_status()
+            self.schedule_save()
+
     def on_workspace_child_exited(self, term, _status, ws):
         if ws.terminal is not term:
             return
         ws.alive = False
-        term.feed(b"\r\n\x1b[2m[ctm] Shell exited. Press Enter to start a new one.\x1b[0m\r\n")
+        if ws.remote:
+            term.feed(f"\r\n\x1b[2m[ctm] Disconnected from {ws.remote['host']}. "
+                      "Press Enter to reconnect.\x1b[0m\r\n".encode())
+        else:
+            term.feed(b"\r\n\x1b[2m[ctm] Shell exited. Press Enter to start a new one.\x1b[0m\r\n")
         if ws.id == self.shown_ws_id:
             self.update_status()
 
@@ -1546,7 +1652,11 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def workspace_markup(self, ws):
         name = f"<b>{GLib.markup_escape_text(ws.name)}</b>"
-        folder = GLib.markup_escape_text(ws.cwd.replace(os.path.expanduser("~"), "~", 1))
+        folder = ws.cwd.replace(os.path.expanduser("~"), "~", 1)
+        if ws.remote:
+            folder = " · ".join(filter(None, [f"⇄ {ws.remote['host']}",
+                                              ws.remote.get("platform"), folder]))
+        folder = GLib.markup_escape_text(folder)
         blocked = sum(1 for s in ws.sessions if s.state == "blocked")
         done = sum(1 for s in ws.sessions if s.state == "done" and not s.seen)
         badges = ""
@@ -1556,12 +1666,26 @@ class MainWindow(Gtk.ApplicationWindow):
             badges += f"  <span foreground='{COLORS['done']}'>●{done}</span>"
         return f"{name}{badges}\n<small><span alpha='60%'>{folder}</span></small>"
 
+    def workspace_tooltip(self, ws):
+        lines = [ws.name, ws.cwd]
+        if ws.remote:
+            platform = ws.remote.get("platform")
+            lines.append(f"Remote: {ws.remote['host']}:{ws.remote['path']}"
+                         + (f" ({platform})" if platform else ""))
+        return GLib.markup_escape_text("\n".join(lines))
+
+    def update_workspace_row(self, ws):
+        it = self.find_iter(ws.id)
+        if it:
+            self.store[it][2] = self.workspace_markup(ws)
+            self.store[it][3] = self.workspace_tooltip(ws)
+
     def rebuild_tree(self):
         self._rebuilding = True
         self.store.clear()
         for ws in self.workspaces:
             it = self.store.append(None, ["ws", ws.id, self.workspace_markup(ws),
-                                          GLib.markup_escape_text(f"{ws.name}\n{ws.cwd}"), ""])
+                                          self.workspace_tooltip(ws), ""])
             for s in ws.sessions:
                 dot, text = self.session_markup(s)
                 self.store.append(it, ["s", s.id, text, self.session_tooltip(s), dot])
@@ -1853,6 +1977,11 @@ class MainWindow(Gtk.ApplicationWindow):
     def update_status(self):
         cur = self.current_session()
         ws = self.workspace_by_id(self.shown_ws_id) if self.shown_ws_id else None
+        if not cur and ws and ws.remote:
+            self.status.set_text("   ·   ".join(filter(None, [
+                f"{ws.remote['host']}:{ws.remote['path']}", ws.remote.get("platform"),
+                "remote shell" if ws.alive else "disconnected"])))
+            return
         if not cur and ws:
             self.status.set_text("   ·   ".join(
                 [ws.cwd.replace(os.path.expanduser("~"), "~", 1),
@@ -1984,35 +2113,99 @@ class MainWindow(Gtk.ApplicationWindow):
 
     # ---- Dialogs ---------------------------------------------------------
 
-    def new_workspace_dialog(self):
-        dlg, grid = form_dialog(self, "New workspace", "_Create")
-        name = Gtk.Entry(activates_default=True)
-        folder = folder_button(os.path.expanduser("~"))
+    def workspace_dialog(self, title, ok_label, ws=None):
+        """Ask for a workspace's name, folder and remote system; returns
+        (name, folder, remote or None), or None if cancelled."""
+        dlg, grid = form_dialog(self, title, ok_label)
+        dlg.set_default_size(480, -1)
+        name = Gtk.Entry(text=ws.name if ws else "", activates_default=True)
+        folder = folder_button(ws.cwd if ws else os.path.expanduser("~"))
         grid_row(grid, 0, "_Name", name)
         grid_row(grid, 1, "Default _folder", folder)
+
+        remote = (ws.remote if ws else None) or {}
+        host = Gtk.Entry(text=remote.get("host", ""), activates_default=True)
+        host.set_placeholder_text("none: build and run here")
+        host.set_tooltip_text("An ssh host (as in ~/.ssh/config) with a checkout of the same "
+                              "repository. Sessions edit the tree here and build, test and run "
+                              "there with rx, which copies changed files over first.")
+        path = Gtk.Entry(text=remote.get("path", ""), activates_default=True)
+        path.set_placeholder_text("/home/you/project")
+        path.set_tooltip_text("The checkout on the remote system. If it is missing, the "
+                              "workspace shell offers to clone the repository there.")
+        setup = Gtk.Entry(text=remote.get("setup") or "", activates_default=True)
+        setup.set_placeholder_text("default: source ~/.profile")
+        setup.set_tooltip_text("A shell line run on the remote before each command, to set up "
+                               "PATH and compilers. Empty sources ~/.profile; : runs nothing.")
+        sub = Gtk.Grid(column_spacing=12, row_spacing=8, margin_top=8)
+        grid_row(sub, 0, "_Host", host)
+        grid_row(sub, 1, "Remote f_older", path)
+        grid_row(sub, 2, "_Setup", setup)
+        expander = Gtk.Expander(label="_Remote system", use_underline=True,
+                                expanded=bool(remote))
+        expander.add(sub)
+        grid.attach(expander, 0, 2, 2, 1)
+
+        def update(*_):
+            on = bool(host.get_text().strip())
+            path.set_sensitive(on)
+            setup.set_sensitive(on)
+        host.connect("changed", update)
+        update()
         dlg.show_all()
-        if dlg.run() == Gtk.ResponseType.OK:
-            ws = Workspace(uuid.uuid4().hex, name.get_text().strip() or "Workspace",
-                           folder.get_filename() or os.path.expanduser("~"))
+        result = None
+        while dlg.run() == Gtk.ResponseType.OK:
+            cwd = folder.get_filename() or (ws.cwd if ws else os.path.expanduser("~"))
+            new_remote = None
+            h = host.get_text().strip()
+            if h:
+                where = path.get_text().strip().rstrip("/")
+                problem = None
+                if any(c.isspace() for c in h) or ":" in h:
+                    problem = "The host is an ssh host name: no spaces or colons."
+                elif not where.startswith("/"):
+                    problem = "The remote folder must be an absolute path."
+                elif git_repo_root(cwd) is None:
+                    problem = ("The default folder must be in a git working tree: that tree "
+                               "is what gets mirrored to the remote system.")
+                if problem:
+                    message_dialog(dlg, Gtk.MessageType.ERROR, "Remote system", problem)
+                    continue
+                new_remote = {"host": h, "path": where, "setup": setup.get_text().strip() or None,
+                              "platform": remote.get("platform") if remote.get("host") == h
+                              else None}
+            result = (name.get_text().strip(), cwd, new_remote)
+            break
+        dlg.destroy()
+        return result
+
+    def new_workspace_dialog(self):
+        result = self.workspace_dialog("New workspace", "_Create")
+        if result:
+            name, cwd, remote = result
+            ws = Workspace(uuid.uuid4().hex, name or "Workspace", cwd, remote=remote)
             self.workspaces.append(ws)
             self.rebuild_tree()
             self.show_workspace(ws, focus=True)
             self.save_layout()
-        dlg.destroy()
 
     def edit_workspace_dialog(self, ws):
-        dlg, grid = form_dialog(self, "Edit workspace", "_Save")
-        name = Gtk.Entry(text=ws.name, activates_default=True)
-        folder = folder_button(ws.cwd)
-        grid_row(grid, 0, "_Name", name)
-        grid_row(grid, 1, "Default _folder", folder)
-        dlg.show_all()
-        if dlg.run() == Gtk.ResponseType.OK:
-            ws.name = name.get_text().strip() or ws.name
-            ws.cwd = folder.get_filename() or ws.cwd
-            self.rebuild_tree()
-            self.save_layout()
-        dlg.destroy()
+        result = self.workspace_dialog("Edit workspace", "_Save", ws)
+        if not result:
+            return
+        name, cwd, remote = result
+        key = lambda r: r and (r["host"], r["path"], r.get("setup"))
+        reconnect = key(remote) != key(ws.remote)
+        ws.name = name or ws.name
+        ws.cwd = cwd
+        ws.remote = remote
+        # Its shell runs on the old system: start the right one.
+        if reconnect and ws.terminal:
+            self.destroy_workspace_terminal(ws)
+            if ws.id == self.shown_ws_id:
+                self.show_workspace(ws, focus=True)
+        self.rebuild_tree()
+        self.save_layout()
 
     def new_session_dialog(self, ws=None):
         ws = ws or self.target_workspace()
@@ -2045,8 +2238,12 @@ class MainWindow(Gtk.ApplicationWindow):
         worktree_box.pack_start(use_worktree, False, False, 0)
         worktree_box.pack_start(worktree_name, True, True, 0)
 
+        if ws.remote:
+            use_worktree.set_tooltip_text("Not in a remote workspace: its tree is mirrored "
+                                          "to one remote checkout.")
+
         def update_worktree(*_):
-            possible = start.get_active_id() == "fresh" and \
+            possible = start.get_active_id() == "fresh" and not ws.remote and \
                 git_repo_root(folder.get_filename() or start_dir) is not None
             use_worktree.set_sensitive(possible)
             worktree_name.set_sensitive(possible and use_worktree.get_active())

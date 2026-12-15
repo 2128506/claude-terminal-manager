@@ -1,8 +1,8 @@
 # Remote workspaces
 
 Design for working on UNIX systems that Claude Code can't run on (AIX, Solaris,
-FreeBSD, …) from a ctm session on Linux. Status: step 1 (`rx`, `ctm-rx.py`) done; steps 2 and 3
-(ctm integration) to do.
+FreeBSD, …) from a ctm session on Linux. Status: steps 1 (`rx`, `ctm-rx.py`) and 2 (workspace binding and remote
+shell) done; step 3 (sessions) to do.
 
 ## Goal
 
@@ -116,14 +116,20 @@ may leave the remote command running (no tty).
 ## ctm integration (steps 2 and 3)
 
 - `Workspace.remote = {"host", "path", "setup", "platform"}` in layout.json,
-  edited in the New/Edit workspace dialog. The worktree option is off in remote
-  workspaces.
-- The workspace shell becomes `ssh -t host` (as ControlMaster, opened in the
-  remote folder, cloning it first if missing). Passwords, OTPs and host keys are
-  answered there; every `rx` reuses the connection. On exit: "Disconnected,
-  press Enter to reconnect".
-- `platform` comes from `uname` on first contact and is shown on the
-  workspace row (`aix-dev · AIX 7.3`) and given to Claude.
+  edited in the "Remote system" part of the New/Edit workspace dialog (setup
+  `None` means rx's default). The workspace folder must be in a git working
+  tree. The worktree option is off in remote workspaces. Changing the binding
+  restarts the workspace shell.
+- The workspace shell becomes `ssh -t host` with rx's ssh options (it shares or
+  becomes the ControlMaster). Passwords, OTPs and host keys are answered there;
+  every `rx` reuses the connection. The remote command is one line for
+  `/bin/sh -c` (so a csh login shell passes it on): the setup line, a terminal
+  title `ctm-uname|<-s>|<-r>|<-v>|<-m>|<-p>` that ctm turns into the
+  platform, `cd` to the checkout (if missing, an offer to `git clone` the local
+  origin there, unless the origin is a local path), then the login shell. On
+  exit: "Disconnected from host. Press Enter to reconnect".
+- `platform` is shown on the workspace row (`⇄ power710 · AIX 7.1 powerpc ·
+  folder`), its tooltip and the status bar, and given to Claude (step 3).
 - Sessions get `rx` on PATH, the `CTM_REMOTE*` variables, and on fresh starts
   and resumes `--append-system-prompt` saying the tree is mirrored to the host
   (platform), to build/test/run with `rx`, and not to build locally.
