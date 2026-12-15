@@ -35,10 +35,16 @@ def new_state(event, data, previous):
         # After a compaction the conversation goes on: an automatic one happens
         # mid-turn, and PostCompact ends a manual one.
         return None if data.get("source") == "compact" else "idle"
-    if event in ("UserPromptSubmit", "PreToolUse", "PostToolUse", "PreCompact"):
+    if event in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
         return "working"
-    if event == "PostCompact":
-        return "idle" if data.get("trigger") == "manual" else None
+    # A manual /compact is work of its own, from PreCompact to PostCompact. An
+    # automatic one leaves the state alone: mid-turn it is already working, and
+    # an idle compaction (before the prompt cache expires) is followed by no
+    # turn that would end it.
+    if event in ("PreCompact", "PostCompact"):
+        if data.get("trigger") != "manual":
+            return None
+        return "working" if event == "PreCompact" else "idle"
     if event == "PermissionRequest":
         return "blocked"
     if event == "Notification":
