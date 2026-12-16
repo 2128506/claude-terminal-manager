@@ -192,7 +192,7 @@ def write_json_atomic(path, data, indent=None):
 
 CORE_EVENTS = [
     "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse",
-    "PermissionRequest", "Notification", "Stop",
+    "PermissionRequest", "Notification", "Stop", "SubagentStop",
 ]
 EXTENDED_EVENTS = ["Interrupt", "StopFailure", "PostModelSwitch", "PreCompact", "PostCompact"]
 HOOK_MARK = "ctm-hook.py"
@@ -367,6 +367,23 @@ class Session:
         return "shell" if state == "ended" else state
 
     @property
+    def background_agents(self):
+        """Background agents Claude waits for (state "waiting"): [{"id", "description",
+        "agent_type"}], from the hook."""
+        if self.state != "waiting":
+            return []
+        agents = self.record.get("background")
+        return [a for a in agents if isinstance(a, dict)] if isinstance(agents, list) else []
+
+    @property
+    def waiting_text(self):
+        """e.g. "2 background agents"."""
+        count = len(self.background_agents)
+        if not count:
+            return "background agents"
+        return f"{count} background agent{'s' if count != 1 else ''}"
+
+    @property
     def needs_attention(self):
         state = self.state
         return state == "blocked" or (state == "done" and not self.seen)
@@ -380,7 +397,7 @@ class Session:
     def current_dir(self):
         """Claude Code's folder now: it can move into a worktree mid-session. Before the
         hook reports from this run, that is where the session starts."""
-        if self.state in ("idle", "working", "blocked", "done"):
+        if self.state in ("idle", "working", "waiting", "blocked", "done"):
             return self.record.get("current_cwd") or self.work_dir
         return self.work_dir
 
@@ -424,6 +441,7 @@ STATE_TEXT = {
     "starting": "starting",
     "idle": "waiting for prompt",
     "working": "working",
+    "waiting": "waiting for background agents",
     "blocked": "needs your input",
     "done": "finished",
     "shell": "shell (Claude not running)",
@@ -994,7 +1012,8 @@ class MainWindow(Gtk.ApplicationWindow):
             text = ("Claude Code hooks for ctm are not installed, so session status and "
                     "conversation restore will not work.")
         else:
-            text = "ctm's Claude Code hooks point to another location (ctm was moved or updated)."
+            text = ("ctm's Claude Code hooks are outdated or point to another location "
+                    "(ctm was moved or updated).")
         self.infobar_label.set_text(text)
         self.infobar.show()
         self.infobar.get_content_area().show_all()
@@ -1672,6 +1691,8 @@ class MainWindow(Gtk.ApplicationWindow):
             name = f"<span alpha='60%'>{name}</span>"
         if state == "working":
             dot = f"<span foreground='{COLORS['working']}'>{SPINNER[self._spin_frame]}</span>"
+        elif state == "waiting":
+            dot = f"<span foreground='{COLORS['working']}'>◔</span>"
         elif state == "blocked":
             dot = f"<span foreground='{COLORS['blocked']}'>●</span>"
             name = f"<b>{name}</b>"
@@ -1694,6 +1715,8 @@ class MainWindow(Gtk.ApplicationWindow):
         worktree = s.worktree
         if worktree:
             details = " · ".join(filter(None, [details, "⎇ " + os.path.basename(worktree[0])]))
+        if state == "waiting":
+            details = " · ".join(filter(None, [s.waiting_text, details]))
         if details:
             name += f"\n<small><span alpha='60%'>{GLib.markup_escape_text(details)}</span></small>"
         return dot, name
@@ -1707,6 +1730,8 @@ class MainWindow(Gtk.ApplicationWindow):
             lines.append("Conversation: " + s.conversation_id)
         if s.state == "blocked" and s.record.get("message"):
             lines.append(s.record["message"])
+        for agent in s.background_agents:
+            lines.append("• " + (agent.get("description") or agent.get("agent_type") or "agent"))
         return GLib.markup_escape_text("\n".join(lines))
 
     def workspace_markup(self, ws):
@@ -2058,7 +2083,8 @@ class MainWindow(Gtk.ApplicationWindow):
         worktree = cur.worktree
         if worktree:
             parts.append(f"worktree {os.path.basename(worktree[0])} (branch {worktree[1]})")
-        parts.append(STATE_TEXT.get(cur.state, cur.state))
+        parts.append("waiting for " + cur.waiting_text if cur.state == "waiting"
+                     else STATE_TEXT.get(cur.state, cur.state))
         label = self.model_label(cur, " · ")
         if label:
             parts.append(label)
@@ -2404,7 +2430,7 @@ class MainWindow(Gtk.ApplicationWindow):
         def refresh_hooks():
             status = hooks_status()
             hooks_label.set_text({"ok": "Installed", "missing": "Not installed",
-                                  "outdated": "Installed, but point to an old location"}[status])
+                                  "outdated": "Installed, but outdated or pointing to an old location"}[status])
             install.set_label("Reinstall" if status == "ok" else "Install")
             remove.set_sensitive(status != "missing")
 
